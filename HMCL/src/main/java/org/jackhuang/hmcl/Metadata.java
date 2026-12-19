@@ -1,5 +1,10 @@
 // SPDX-FileCopyrightText: Copyright (C) 2021 The HMCL Authors
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
+//
+// Modified on 2026-12-19 by the LinChan3-HMLC project: changed the software name, the repository
+// and publish URLs, and the update endpoints, as required by the additional terms under GPLv3
+// section 7 for a modified version that is distinguished from the original. The original copyright
+// notices are retained.
 package org.jackhuang.hmcl;
 
 import org.jackhuang.hmcl.util.StringUtils;
@@ -21,8 +26,8 @@ public final class Metadata {
     private Metadata() {
     }
 
-    public static final String NAME = "HMCL";
-    public static final String FULL_NAME = "Hello Minecraft! Launcher";
+    public static final String NAME = "LinChan3-HMLC";
+    public static final String FULL_NAME = "Hello Minecraft! -- LinChan";
     public static final String VERSION = System.getProperty("hmcl.version.override", JarUtils.getAttribute("hmcl.version", "@develop@"));
 
     /// Explicit Application User Model ID used for Windows taskbar grouping and pinning.
@@ -36,10 +41,10 @@ public final class Metadata {
     public static final int MINIMUM_SUPPORTED_JAVA_VERSION = 17;
     public static final int RECOMMENDED_JAVA_VERSION = 21;
 
-    public static final String PUBLISH_URL = "https://hmcl.huangyuhui.net";
-    public static final String REPOSITORY_URL = "https://github.com/HMCL-dev/HMCL";
-    public static final String HMCL_UPDATE_URL = System.getProperty("hmcl.update_source.override", PUBLISH_URL + "/api/update_link");
-    public static final String MANUAL_UPDATE_URL = "https://github.com/HMCL-dev/HMCL/releases";
+    public static final String PUBLISH_URL = "https://hmlc.mnlsmile.cn";
+    public static final String REPOSITORY_URL = "https://github.com/MnlSmile/LinChan3-HMLC";
+    public static final String HMCL_UPDATE_URL = System.getProperty("hmcl.update_source.override", PUBLISH_URL + "/update");
+    public static final String MANUAL_UPDATE_URL = "https://github.com/MnlSmile/LinChan3-HMLC/releases";
 
     public static final String DOCS_URL = "https://docs.hmcl.net";
     public static final String CONTACT_URL = DOCS_URL + "/help.html";
