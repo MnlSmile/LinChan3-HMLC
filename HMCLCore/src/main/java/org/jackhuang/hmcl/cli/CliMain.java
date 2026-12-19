@@ -18,9 +18,12 @@ public final class CliMain {
 
     /// Runs the CLI and terminates the JVM with its exit code.
     ///
+    /// This entry point runs without the launcher module, so the `login` command is unavailable and
+    /// reports that it needs the launcher entry point. Use `org.jackhuang.hmcl.Main` for that.
+    ///
     /// @param args the raw process arguments, which must begin with `--cli`
     public static void main(String[] args) {
-        int exitCode = HmclCli.run(args, System.out, System.err);
+        int exitCode = HmclCli.run(args, System.out, System.err, null);
         if (exitCode == HmclCli.EXIT_NOT_HANDLED) {
             System.err.println("error: not a CLI invocation; expected leading " + "--cli");
             exitCode = HmclCli.EXIT_FAILURE;

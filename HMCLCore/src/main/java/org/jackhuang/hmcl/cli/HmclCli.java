@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Scanner;
 import java.util.concurrent.CountDownLatch;
 
 /// Minimal command-line front end for HMCLCore, intended for headless automation.
@@ -50,6 +51,9 @@ public final class HmclCli {
     /// Command name that prints the assembled launch command without starting the game.
     private static final String CMD_COMMAND = "command";
 
+    /// Command name that logs in an account and stores it for the launcher.
+    private static final String CMD_LOGIN = "login";
+
     /// The first argument that selects CLI mode instead of the graphical launcher.
     private static final String MODE_FLAG = "--cli";
 
@@ -70,12 +74,18 @@ public final class HmclCli {
     /// The caller is expected to be `org.jackhuang.hmcl.Launcher#main`, which should return
     /// immediately when this method does not report [#EXIT_NOT_HANDLED].
     ///
-    /// @param args   the raw process arguments
-    /// @param stdout stream receiving normal output
-    /// @param stderr stream receiving diagnostics
+    /// @param args     the raw process arguments
+    /// @param stdout   stream receiving normal output
+    /// @param stderr   stream receiving diagnostics
+    /// @param accounts service backing the `login` command, or `null` when the caller cannot supply
+    ///                 one; the command then reports that it is unavailable
     /// @return [#EXIT_OK] or [#EXIT_FAILURE] when the invocation was handled, otherwise
     ///         [#EXIT_NOT_HANDLED] to request the graphical path
-    public static int run(String[] args, PrintStream stdout, PrintStream stderr) {
+    public static int run(
+            String[] args,
+            PrintStream stdout,
+            PrintStream stderr,
+            @Nullable CliAccountService accounts) {
         if (args.length == 0 || !MODE_FLAG.equals(args[0])) {
             return EXIT_NOT_HANDLED;
         }
@@ -112,6 +122,7 @@ public final class HmclCli {
                 case CMD_LIST -> list(rest, stdout, stderr);
                 case CMD_INSTALL -> install(rest, stdout, stderr);
                 case CMD_COMMAND -> command(rest, stdout, stderr);
+                case CMD_LOGIN -> login(rest, stdout, stderr, accounts);
                 default -> {
                     stderr.println("Unknown command: " + command);
                     printUsage(stderr);
@@ -208,6 +219,62 @@ public final class HmclCli {
         return EXIT_OK;
     }
 
+    /// Logs in an account against a Yggdrasil server and stores it for the launcher.
+    ///
+    /// The password is read from `--password` when present, otherwise from the first line of standard
+    /// input. Passing it on the command line exposes it to other processes on the same machine, so
+    /// standard input is the better choice for automated callers.
+    ///
+    /// @param args     the arguments following the command name
+    /// @param stdout   stream receiving the stored account description
+    /// @param stderr   stream receiving diagnostics
+    /// @param accounts the service that performs the login, or `null` when unavailable
+    /// @return the process exit code
+    private static int login(
+            List<String> args,
+            PrintStream stdout,
+            PrintStream stderr,
+            @Nullable CliAccountService accounts) throws Exception {
+        Options options = Options.parse(args);
+
+        if (accounts == null) {
+            stderr.println("error: the login command is not available in this build.");
+            stderr.println("It requires launcher-side account storage, which is only present when the");
+            stderr.println("command line is started through the launcher entry point.");
+            return EXIT_FAILURE;
+        }
+
+        String serverBaseUrl = options.require("server");
+        String username = options.require("username");
+        @Nullable String profileName = options.optional("profile");
+        String password = options.optional("password");
+        if (password == null) {
+            password = readPasswordFromStdin(stderr);
+        }
+
+        CliAccountService.CliAccountInfo info =
+                accounts.loginWithPassword(serverBaseUrl, username, password, profileName);
+
+        stdout.println("account-id: " + info.accountId());
+        stdout.println("login-name: " + info.loginName());
+        stdout.println("profile-name: " + info.profileName());
+        return EXIT_OK;
+    }
+
+    /// Reads a password from the first line of standard input.
+    ///
+    /// @param stderr stream receiving diagnostics
+    /// @return the password without its line terminator
+    /// @throws CliUsageException if standard input is empty
+    private static String readPasswordFromStdin(PrintStream stderr) throws CliUsageException {
+        stderr.println("Reading password from standard input...");
+        @Nullable String line = new Scanner(System.in).nextLine();
+        if (line == null || line.isEmpty()) {
+            throw new CliUsageException("no password supplied; pass --password or write one to standard input");
+        }
+        return line;
+    }
+
     /// Runs a task to completion on the scheduler and reports any failure.
     ///
     /// `Task#run()` must not be used here. It walks the task graph synchronously, and several HMCL
@@ -264,6 +331,9 @@ public final class HmclCli {
         out.println("  list    --game-dir <path>");
         out.println("  install --game-dir <path> --instance <id> --mc-version <ver> [--neoforge <ver>]");
         out.println("  command --game-dir <path> --instance <id>");
+        out.println("  login   --server <url> --username <name> [--password <pw>] [--profile <name>]");
+        out.println();
+        out.println("A password omitted from login is read from the first line of standard input.");
     }
 
     /// Raised when an invocation is syntactically invalid.
