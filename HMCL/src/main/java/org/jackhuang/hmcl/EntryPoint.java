@@ -1,7 +1,12 @@
 // SPDX-FileCopyrightText: Copyright (C) 2020 The HMCL Authors
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
+//
+// Modified on 2026-12-19 by the LinChan3-HMLC project: added a headless command-line dispatch
+// ahead of the JavaFX checks, so the launcher can install and inspect instances without a display.
+// The command-line implementation lives in org.jackhuang.hmcl.cli.
 package org.jackhuang.hmcl;
 
+import org.jackhuang.hmcl.cli.HmclCli;
 import org.jackhuang.hmcl.util.FileSaver;
 import org.jackhuang.hmcl.util.SelfDependencyPatcher;
 import org.jackhuang.hmcl.util.SwingUtils;
@@ -38,6 +43,14 @@ public final class EntryPoint {
         createHMCLDirectories();
         LOG.start(Metadata.HMCL_LOCAL_HOME.resolve("logs"));
         TLSSecurity.install();
+
+        // Headless command-line mode. This dispatch must happen before checkWine() and
+        // checkJavaFX()/verifyJavaFX() below: those display Swing dialogs and require a complete
+        // JavaFX runtime, neither of which is available or desirable for a CLI host.
+        int cliExitCode = HmclCli.run(args, System.out, System.err);
+        if (cliExitCode != HmclCli.EXIT_NOT_HANDLED) {
+            exit(cliExitCode);
+        }
 
         checkWine();
 
