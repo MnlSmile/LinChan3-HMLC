@@ -7,6 +7,7 @@
 package org.jackhuang.hmcl;
 
 import org.jackhuang.hmcl.cli.HmclCli;
+import org.jackhuang.hmcl.game.CliLaunch;
 import org.jackhuang.hmcl.setting.CliAccountLogin;
 import org.jackhuang.hmcl.util.FileSaver;
 import org.jackhuang.hmcl.util.SelfDependencyPatcher;
@@ -48,9 +49,10 @@ public final class EntryPoint {
         // Headless command-line mode. This dispatch must happen before checkWine() and
         // checkJavaFX()/verifyJavaFX() below: those display Swing dialogs and require a complete
         // JavaFX runtime, neither of which is available or desirable for a CLI host.
-        // The account service is supplied here because storing an account needs launcher-side
-        // classes that HMCLCore cannot depend on.
-        int cliExitCode = HmclCli.run(args, System.out, System.err, new CliAccountLogin());
+        // These services are supplied here because storing an account and launching an instance both
+        // need launcher-side classes that HMCLCore cannot depend on.
+        int cliExitCode = HmclCli.run(
+                args, System.out, System.err, new CliAccountLogin(), new CliLaunch());
         if (cliExitCode != HmclCli.EXIT_NOT_HANDLED) {
             exit(cliExitCode);
         }

@@ -2,6 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.cli;
 
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonNull;
+import com.google.gson.JsonObject;
 import org.jackhuang.hmcl.game.GameInstanceID;
 import org.jackhuang.hmcl.game.GameInstanceManifest;
 import org.jackhuang.hmcl.task.Task;
@@ -11,12 +17,14 @@ import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.PrintStream;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Scanner;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 
 /// Minimal command-line front end for HMCLCore, intended for headless automation.
@@ -54,8 +62,27 @@ public final class HmclCli {
     /// Command name that logs in an account and stores it for the launcher.
     private static final String CMD_LOGIN = "login";
 
+    /// Command name that writes the launch script for an instance without starting it.
+    private static final String CMD_SCRIPT = "script";
+
+    /// Command name that starts an instance and returns without waiting for it to exit.
+    private static final String CMD_LAUNCH = "launch";
+
     /// The first argument that selects CLI mode instead of the graphical launcher.
     private static final String MODE_FLAG = "--cli";
+
+    /// Option that asks a launch command to report prerequisites before it acts.
+    private static final String OPTION_VERIFY = "verify";
+
+    /// Option that asks a login not to store the account it authenticates.
+    private static final String OPTION_NO_PERSIST = "no-persist";
+
+    /// Option that asks a command to report its result as JSON.
+    private static final String OPTION_JSON = "json";
+
+    /// Option names that take no value.
+    private static final Set<String> VALUE_LESS_OPTIONS =
+            Set.of(OPTION_VERIFY, OPTION_NO_PERSIST, OPTION_JSON);
 
     /// JavaFX classes that HMCLCore requires at runtime, one per JavaFX module.
     ///
@@ -79,13 +106,16 @@ public final class HmclCli {
     /// @param stderr   stream receiving diagnostics
     /// @param accounts service backing the `login` command, or `null` when the caller cannot supply
     ///                 one; the command then reports that it is unavailable
+    /// @param launches service backing the `script` and `launch` commands, or `null` when the caller
+    ///                 cannot supply one; those commands then report that they are unavailable
     /// @return [#EXIT_OK] or [#EXIT_FAILURE] when the invocation was handled, otherwise
     ///         [#EXIT_NOT_HANDLED] to request the graphical path
     public static int run(
             String[] args,
             PrintStream stdout,
             PrintStream stderr,
-            @Nullable CliAccountService accounts) {
+            @Nullable CliAccountService accounts,
+            @Nullable CliLaunchService launches) {
         if (args.length == 0 || !MODE_FLAG.equals(args[0])) {
             return EXIT_NOT_HANDLED;
         }
@@ -123,6 +153,8 @@ public final class HmclCli {
                 case CMD_INSTALL -> install(rest, stdout, stderr);
                 case CMD_COMMAND -> command(rest, stdout, stderr);
                 case CMD_LOGIN -> login(rest, stdout, stderr, accounts);
+                case CMD_SCRIPT -> script(rest, stdout, stderr, launches);
+                case CMD_LAUNCH -> launch(rest, stdout, stderr, launches);
                 default -> {
                     stderr.println("Unknown command: " + command);
                     printUsage(stderr);
@@ -247,34 +279,268 @@ public final class HmclCli {
         String serverBaseUrl = options.require("server");
         String username = options.require("username");
         @Nullable String profileName = options.optional("profile");
+        boolean persist = !options.has(OPTION_NO_PERSIST);
         String password = options.optional("password");
         if (password == null) {
-            password = readPasswordFromStdin(stderr);
+            password = readSecretFromStdin("password", "password", stderr);
         }
 
-        CliAccountService.CliAccountInfo info =
-                accounts.loginWithPassword(serverBaseUrl, username, password, profileName);
+        CliAccountService.LoginResult result =
+                accounts.loginWithPassword(serverBaseUrl, username, password, profileName, persist);
 
-        stdout.println("account-id: " + info.accountId());
-        stdout.println("login-name: " + info.loginName());
-        stdout.println("profile-name: " + info.profileName());
+        if (options.has(OPTION_JSON)) {
+            stdout.println(toJson(result));
+        } else {
+            printLoginResult(result, stdout);
+        }
         return EXIT_OK;
     }
 
-    /// Reads a password from the first line of standard input.
+    /// Renders a login result as one JSON object on a single line.
     ///
+    /// Nulls are written explicitly so that every key is always present, which lets a caller read
+    /// the output without checking whether a key exists.
+    ///
+    /// @param result the login result
+    /// @return the JSON text
+    private static String toJson(CliAccountService.LoginResult result) {
+        JsonObject root = new JsonObject();
+        root.addProperty("persisted", result.persisted());
+        root.addProperty("accountId", result.accountId());
+        root.addProperty("accessToken", result.accessToken());
+        root.addProperty("clientToken", result.clientToken());
+
+        JsonObject user = new JsonObject();
+        for (Map.Entry<String, String> entry : result.userProperties().entrySet()) {
+            user.addProperty(entry.getKey(), entry.getValue());
+        }
+        root.add("user", user);
+        root.add("profile", profileToJson(result.selectedProfile()));
+
+        JsonArray profiles = new JsonArray();
+        for (CliAccountService.Profile profile : result.availableProfiles()) {
+            profiles.add(profileToJson(profile));
+        }
+        root.add("profiles", profiles);
+
+        return new GsonBuilder().serializeNulls().create().toJson(root);
+    }
+
+    /// Renders a profile as a JSON object.
+    ///
+    /// @param profile the profile, or `null` when none is selected
+    /// @return the JSON object, or JSON null
+    private static JsonElement profileToJson(@Nullable CliAccountService.Profile profile) {
+        if (profile == null) {
+            return JsonNull.INSTANCE;
+        }
+
+        JsonObject object = new JsonObject();
+        object.addProperty("id", profile.id());
+        object.addProperty("name", profile.name());
+        return object;
+    }
+
+    /// Prints a login result as `key: value` lines.
+    ///
+    /// @param result the login result
+    /// @param stdout the stream to write to
+    private static void printLoginResult(CliAccountService.LoginResult result, PrintStream stdout) {
+        @Nullable CliAccountService.Profile profile = result.selectedProfile();
+
+        stdout.println("persisted: " + result.persisted());
+        if (result.accountId() != null) {
+            stdout.println("account-id: " + result.accountId());
+        }
+        stdout.println("profile-name: " + (profile == null ? "(none)" : profile.name()));
+        stdout.println("profile-id: " + (profile == null ? "(none)" : profile.id()));
+        stdout.println("profiles: " + result.availableProfiles().size());
+        stdout.println("access-token: " + result.accessToken());
+        stdout.println("client-token: " + result.clientToken());
+    }
+
+    /// Reads a secret from the first line of standard input.
+    ///
+    /// Secrets are read this way rather than taken from the command line so that they do not appear
+    /// in the process list, where any user on the machine can read them.
+    ///
+    /// @param what   the value being read, used in diagnostics
+    /// @param option the option that could have supplied it instead
     /// @param stderr stream receiving diagnostics
-    /// @return the password without its line terminator
+    /// @return the value without its line terminator
     /// @throws CliUsageException if standard input is empty
-    private static String readPasswordFromStdin(PrintStream stderr) throws CliUsageException {
-        stderr.println("Reading password from standard input...");
+    private static String readSecretFromStdin(
+            String what,
+            String option,
+            PrintStream stderr) throws CliUsageException {
+        stderr.println("Reading " + what + " from standard input...");
         @Nullable String line = new Scanner(System.in).nextLine();
         if (line == null || line.isEmpty()) {
-            throw new CliUsageException("no password supplied; pass --password or write one to standard input");
+            throw new CliUsageException(
+                    "no " + what + " supplied; pass --" + option + " or write one to standard input");
         }
         return line;
     }
 
+    /// Writes the launch script for an instance without starting the game.
+    ///
+    /// @param args     the arguments following the command name
+    /// @param stdout   stream receiving the written path
+    /// @param stderr   stream receiving diagnostics
+    /// @param launches the service that builds the script, or `null` when unavailable
+    /// @return the process exit code
+    private static int script(
+            List<String> args,
+            PrintStream stdout,
+            PrintStream stderr,
+            @Nullable CliLaunchService launches) throws Exception {
+        Options options = Options.parse(args);
+        CliLaunchService service = requireLaunches(launches, CMD_SCRIPT);
+        CliLaunchService.LaunchRequest request = readLaunchRequest(options, stderr);
+        Path target = options.requirePath("out");
+
+        if (options.has(OPTION_VERIFY) && !reportVerification(service, request, stdout, stderr)) {
+            return EXIT_FAILURE;
+        }
+
+        stdout.println("script: " + service.writeScript(request, target));
+        return EXIT_OK;
+    }
+
+    /// Starts an instance and returns without waiting for the game to exit.
+    ///
+    /// @param args     the arguments following the command name
+    /// @param stdout   stream receiving the started process id
+    /// @param stderr   stream receiving diagnostics
+    /// @param launches the service that starts the game, or `null` when unavailable
+    /// @return the process exit code
+    private static int launch(
+            List<String> args,
+            PrintStream stdout,
+            PrintStream stderr,
+            @Nullable CliLaunchService launches) throws Exception {
+        Options options = Options.parse(args);
+        CliLaunchService service = requireLaunches(launches, CMD_LAUNCH);
+        CliLaunchService.LaunchRequest request = readLaunchRequest(options, stderr);
+
+        if (options.has(OPTION_VERIFY) && !reportVerification(service, request, stdout, stderr)) {
+            return EXIT_FAILURE;
+        }
+
+        stdout.println("pid: " + service.launch(request));
+        return EXIT_OK;
+    }
+
+    /// Returns the launch service, or fails when the caller could not supply one.
+    ///
+    /// @param launches the service, possibly `null`
+    /// @param command  the command name, used in the message
+    /// @return the service
+    /// @throws CliUsageException if the service is absent
+    private static CliLaunchService requireLaunches(
+            @Nullable CliLaunchService launches,
+            String command) throws CliUsageException {
+        if (launches == null) {
+            throw new CliUsageException("the " + command + " command is not available in this build."
+                    + " It requires launcher-side instance handling, which is only present when the"
+                    + " command line is started through the launcher entry point.");
+        }
+        return launches;
+    }
+
+    /// Reads the options shared by the `script` and `launch` commands.
+    ///
+    /// A launch uses a stored account unless the caller names a server, in which case it uses the
+    /// session the caller supplies instead and stores nothing.
+    ///
+    /// @param options the parsed options
+    /// @param stderr  stream receiving diagnostics
+    /// @return the launch inputs
+    /// @throws CliUsageException if a required option is absent or the Java path is not a path
+    private static CliLaunchService.LaunchRequest readLaunchRequest(
+            Options options,
+            PrintStream stderr) throws CliUsageException {
+        @Nullable String javaPath = options.optional("java");
+        @Nullable String server = options.optional("server");
+
+        @Nullable CliLaunchService.ExternalSession session = null;
+        if (server != null || options.optional("access-token") != null) {
+            session = readExternalSession(options, server, stderr);
+        }
+
+        try {
+            return new CliLaunchService.LaunchRequest(
+                    options.require("game-dir"),
+                    options.require("instance"),
+                    options.optional("account"),
+                    javaPath == null ? null : Path.of(javaPath),
+                    session);
+        } catch (InvalidPathException e) {
+            throw new CliUsageException("invalid path: " + e.getInput());
+        }
+    }
+
+    /// Reads the options that describe a session supplied by the caller.
+    ///
+    /// The name and UUID are required rather than read out of the token: a token is an opaque
+    /// credential, and taking identity from its contents would tie the launcher to one server's
+    /// token format.
+    ///
+    /// @param options the parsed options
+    /// @param server  the server option, already known to be present
+    /// @param stderr  stream receiving diagnostics
+    /// @return the session
+    /// @throws CliUsageException if a required option is absent
+    private static CliLaunchService.ExternalSession readExternalSession(
+            Options options,
+            @Nullable String server,
+            PrintStream stderr) throws CliUsageException {
+        if (server == null) {
+            throw new CliUsageException("--access-token also needs --server, so the game knows which"
+                    + " server the token belongs to");
+        }
+
+        String accessToken = options.optional("access-token");
+        if (accessToken == null) {
+            accessToken = readSecretFromStdin("access token", "access-token", stderr);
+        }
+
+        return new CliLaunchService.ExternalSession(
+                server,
+                options.require("username"),
+                options.require("uuid"),
+                accessToken);
+    }
+
+    /// Prints a verification report.
+    ///
+    /// @param service the launch service
+    /// @param request the launch inputs
+    /// @param stdout  stream receiving the report
+    /// @param stderr  stream receiving diagnostics
+    /// @return whether the instance is ready to launch
+    private static boolean reportVerification(
+            CliLaunchService service,
+            CliLaunchService.LaunchRequest request,
+            PrintStream stdout,
+            PrintStream stderr) throws Exception {
+        CliLaunchService.VerificationReport report = service.verify(request);
+        for (String line : report.details()) {
+            stdout.println(line);
+        }
+
+        if (!report.isReady()) {
+            stderr.println();
+            stderr.println("error: the instance is not ready to launch:");
+            for (String problem : report.problems()) {
+                stderr.println("  " + problem);
+            }
+            stderr.println();
+            stderr.println("This command never downloads or repairs anything. Fix the above in the");
+            stderr.println("launcher, or install the missing files yourself.");
+        }
+        return report.isReady();
+    }
     /// Runs a task to completion on the scheduler and reports any failure.
     ///
     /// `Task#run()` must not be used here. It walks the task graph synchronously, and several HMCL
@@ -331,9 +597,24 @@ public final class HmclCli {
         out.println("  list    --game-dir <path>");
         out.println("  install --game-dir <path> --instance <id> --mc-version <ver> [--neoforge <ver>]");
         out.println("  command --game-dir <path> --instance <id>");
-        out.println("  login   --server <url> --username <name> [--password <pw>] [--profile <name>]");
+        out.println("  login   --server <url> --username <name> [--password <pw>] [--profile <name>] [--no-persist] [--json]");
+        out.println("  script  --game-dir <path> --instance <id> --out <file> <account> [--java <path>] [--verify]");
+        out.println("  launch  --game-dir <path> --instance <id> <account> [--java <path>] [--verify]");
+        out.println();
+        out.println("<account> is one of:");
+        out.println("  --account <key>     launch with a stored account, by id, login name, or profile name");
+        out.println("  --server <url> --username <name> --uuid <uuid> [--access-token <token>]");
+        out.println("                      launch with a session supplied here; nothing is stored");
         out.println();
         out.println("A password omitted from login is read from the first line of standard input.");
+        out.println("An access token omitted from a supplied session is read the same way.");
+        out.println("login stores the account unless --no-persist is given, in which case it only reports");
+        out.println("the session it obtained.");
+        out.println("--json writes the result as one JSON object, including the session tokens.");
+        out.println("--account accepts an account id, a login name, or a profile name.");
+        out.println("--verify reports every prerequisite first and stops if any is missing.");
+        out.println("launch returns once the game has started; it does not wait for it to exit.");
+        out.println("Neither command downloads or repairs anything.");
     }
 
     /// Raised when an invocation is syntactically invalid.
@@ -351,7 +632,8 @@ public final class HmclCli {
     /// Parsed `--name value` options for a single command.
     ///
     /// Only the deliberately small `--name value` form is supported; there is no short-option or
-    /// `--name=value` handling. Unknown options are retained so that callers can report them.
+    /// `--name=value` handling. Options listed in [#VALUE_LESS_OPTIONS] are flags and take no value.
+    /// Unknown options are retained so that callers can report them.
     @NotNullByDefault
     private static final class Options {
 
@@ -374,12 +656,27 @@ public final class HmclCli {
                 if (!token.startsWith("--")) {
                     throw new CliUsageException("unexpected argument: " + token);
                 }
+
+                String name = token.substring(2);
+                if (VALUE_LESS_OPTIONS.contains(name)) {
+                    values.put(name, "true");
+                    continue;
+                }
+
                 if (i + 1 >= args.size()) {
                     throw new CliUsageException("option " + token + " requires a value");
                 }
-                values.put(token.substring(2), args.get(++i));
+                values.put(name, args.get(++i));
             }
             return new Options(values);
+        }
+
+        /// Returns whether a flag was given.
+        ///
+        /// @param name the option name without leading dashes
+        /// @return whether the flag is present
+        boolean has(String name) {
+            return values.containsKey(name);
         }
 
         /// Returns a required option value.
